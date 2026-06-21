@@ -150,3 +150,78 @@ class BollingerMeanReversion(BaseStrategy):
 
 
 # ── 4. MACD Trend Following ─────────────────────────────────────────────────
+
+class MACDTrendFollowing(BaseStrategy):
+    """Buy when MACD crosses above signal; sell when it crosses below."""
+
+    def __init__(self, config=strategy_cfg) -> None:
+        super().__init__(name="MACD Trend Following", config=config)
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = df.copy()
+        for col in ["MACD", "MACD_Signal"]:
+            if col not in df.columns:
+                raise ValueError(f"{col} column missing. Run TechnicalIndicators first.")
+
+        df["signal"] = 0
+        bullish = (df["MACD"] > df["MACD_Signal"]) & (df["MACD"].shift(1) <= df["MACD_Signal"].shift(1))
+        bearish = (df["MACD"] < df["MACD_Signal"]) & (df["MACD"].shift(1) >= df["MACD_Signal"].shift(1))
+        df.loc[bullish, "signal"] = 1
+        df.loc[bearish, "signal"] = -1
+        df["position_size"] = self.cfg.position_size_pct
+        logger.info("Signals generated for %s", self.name)
+        return df
+
+
+# ── 5. Breakout Strategy ────────────────────────────────────────────────────
+
+class Breakout(BaseStrategy):
+    """Buy on breakout above N-period high; sell on breakdown below N-period low."""
+
+    def __init__(self, config=strategy_cfg) -> None:
+        super().__init__(name="Breakout", config=config)
+
+    def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
+        df = df.copy()
+        w = self.cfg.breakout_window
+        df["Rolling_High"] = df["High"].rolling(window=w).max()
+        df["Rolling_Low"] = df["Low"].rolling(window=w).min()
+
+        df["signal"] = 0
+        buy = df["Close"] > df["Rolling_High"].shift(1)
+        sell = df["Close"] < df["Rolling_Low"].shift(1)
+        df.loc[buy, "signal"] = 1
+        df.loc[sell, "signal"] = -1
+        df["position_size"] = self.cfg.position_size_pct
+        logger.info("Signals generated for %s", self.name)
+        return df
+
+
+# ── Strategy Registry ────────────────────────────────────────────────────────
+
+STRATEGY_REGISTRY: dict[str, type[BaseStrategy]] = {
+    "MA Crossover": MACrossover,
+    "RSI Reversal": RSIReversal,
+    "Bollinger Mean Reversion": BollingerMeanReversion,
+    "MACD Trend Following": MACDTrendFollowing,
+    "Breakout": Breakout,
+}
+
+
+def get_strategy(name: str, config=strategy_cfg) -> BaseStrategy:
+    """Factory function to retrieve a strategy by name.
+
+    Parameters
+    ----------
+    name : str
+        Strategy name (must be in STRATEGY_REGISTRY).
+    config : StrategyConfig
+        Strategy parameters.
+
+    Returns
+    -------
+    BaseStrategy
+    """
+    if name not in STRATEGY_REGISTRY:
+        raise ValueError(f"Unknown strategy '{name}'. Available: {list(STRATEGY_REGISTRY.keys())}")
+    return STRATEGY_REGISTRY[name](config)
