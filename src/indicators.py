@@ -146,3 +146,33 @@ class TechnicalIndicators:
         df["Plus_DI"] = plus_di
         df["Minus_DI"] = minus_di
         return df
+
+    def add_stochastic(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Stochastic Oscillator (%K and %D)."""
+        k_w = self.cfg.stoch_k_window
+        d_w = self.cfg.stoch_d_window
+        low_min = df["Low"].rolling(window=k_w).min()
+        high_max = df["High"].rolling(window=k_w).max()
+        df["Stoch_K"] = 100 * (df["Close"] - low_min) / (high_max - low_min).replace(0, np.nan)
+        df["Stoch_D"] = df["Stoch_K"].rolling(window=d_w).mean()
+        return df
+
+    def add_obv(self, df: pd.DataFrame) -> pd.DataFrame:
+        """On-Balance Volume."""
+        direction = np.sign(df["Close"].diff())
+        direction.iloc[0] = 0
+        df["OBV"] = (direction * df["Volume"]).cumsum()
+        return df
+
+    def add_vwap(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Volume-Weighted Average Price (rolling approximation).
+
+        Uses a rolling window rather than intraday cumulative sum,
+        making it suitable for daily data.
+        """
+        typical_price = (df["High"] + df["Low"] + df["Close"]) / 3
+        w = self.cfg.vwap_window
+        df["VWAP"] = (typical_price * df["Volume"]).rolling(window=w).sum() / (
+            df["Volume"].rolling(window=w).sum().replace(0, np.nan)
+        )
+        return df
