@@ -71,3 +71,27 @@ class TechnicalIndicators:
         for w in self.cfg.ema_windows:
             df[f"EMA_{w}"] = df["Close"].ewm(span=w, adjust=False).mean()
         return df
+
+    def add_rsi(self, df: pd.DataFrame, window: int | None = None) -> pd.DataFrame:
+        """Relative Strength Index.
+
+        Uses the Wilder smoothing method (equivalent to ``ewm(alpha=1/window)``).
+        """
+        w = window or self.cfg.rsi_window
+        delta = df["Close"].diff()
+        gain = delta.clip(lower=0)
+        loss = -delta.clip(upper=0)
+        avg_gain = gain.ewm(alpha=1 / w, min_periods=w, adjust=False).mean()
+        avg_loss = loss.ewm(alpha=1 / w, min_periods=w, adjust=False).mean()
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        df["RSI"] = 100 - (100 / (1 + rs))
+        return df
+
+    def add_macd(self, df: pd.DataFrame) -> pd.DataFrame:
+        """MACD line, Signal line, and Histogram."""
+        fast_ema = df["Close"].ewm(span=self.cfg.macd_fast, adjust=False).mean()
+        slow_ema = df["Close"].ewm(span=self.cfg.macd_slow, adjust=False).mean()
+        df["MACD"] = fast_ema - slow_ema
+        df["MACD_Signal"] = df["MACD"].ewm(span=self.cfg.macd_signal, adjust=False).mean()
+        df["MACD_Hist"] = df["MACD"] - df["MACD_Signal"]
+        return df
