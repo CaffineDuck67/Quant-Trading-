@@ -95,3 +95,54 @@ class TechnicalIndicators:
         df["MACD_Signal"] = df["MACD"].ewm(span=self.cfg.macd_signal, adjust=False).mean()
         df["MACD_Hist"] = df["MACD"] - df["MACD_Signal"]
         return df
+
+    def add_bollinger_bands(self, df: pd.DataFrame) -> pd.DataFrame:
+        """Bollinger Bands (upper, middle, lower) and %B."""
+        w = self.cfg.bb_window
+        s = self.cfg.bb_std
+        df["BB_Middle"] = df["Close"].rolling(window=w).mean()
+        rolling_std = df["Close"].rolling(window=w).std()
+        df["BB_Upper"] = df["BB_Middle"] + s * rolling_std
+        df["BB_Lower"] = df["BB_Middle"] - s * rolling_std
+        df["BB_PctB"] = (df["Close"] - df["BB_Lower"]) / (df["BB_Upper"] - df["BB_Lower"])
+        return df
+
+    def add_atr(self, df: pd.DataFrame, window: int | None = None) -> pd.DataFrame:
+        """Average True Range."""
+        w = window or self.cfg.atr_window
+        high_low = df["High"] - df["Low"]
+        high_close = (df["High"] - df["Close"].shift()).abs()
+        low_close = (df["Low"] - df["Close"].shift()).abs()
+        true_range = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+        df["ATR"] = true_range.ewm(alpha=1 / w, min_periods=w, adjust=False).mean()
+        return df
+
+    def add_adx(self, df: pd.DataFrame, window: int | None = None) -> pd.DataFrame:
+        """Average Directional Index with +DI and -DI."""
+        w = window or self.cfg.adx_window
+        high_diff = df["High"].diff()
+        low_diff = -df["Low"].diff()
+
+        plus_dm = np.where((high_diff > low_diff) & (high_diff > 0), high_diff, 0.0)
+        minus_dm = np.where((low_diff > high_diff) & (low_diff > 0), low_diff, 0.0)
+
+        atr = df["High"] - df["Low"]
+        atr = pd.concat([
+            atr,
+            (df["High"] - df["Close"].shift()).abs(),
+            (df["Low"] - df["Close"].shift()).abs(),
+        ], axis=1).max(axis=1)
+        atr_smooth = atr.ewm(alpha=1 / w, min_periods=w, adjust=False).mean()
+
+        plus_di = 100 * pd.Series(plus_dm, index=df.index).ewm(
+            alpha=1 / w, min_periods=w, adjust=False
+        ).mean() / atr_smooth
+        minus_di = 100 * pd.Series(minus_dm, index=df.index).ewm(
+            alpha=1 / w, min_periods=w, adjust=False
+        ).mean() / atr_smooth
+
+        dx = 100 * (plus_di - minus_di).abs() / (plus_di + minus_di).replace(0, np.nan)
+        df["ADX"] = dx.ewm(alpha=1 / w, min_periods=w, adjust=False).mean()
+        df["Plus_DI"] = plus_di
+        df["Minus_DI"] = minus_di
+        return df
