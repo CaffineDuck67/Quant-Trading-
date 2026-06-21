@@ -46,3 +46,5 @@ class FeatureEngineer:
         df = self._add_returns(df)
         df = self._add_log_returns(df)
         df = self._add_lag_features(df)
+        df = self._add_rolling_statistics(df)
+        df = self._add_volatility_features(df)
