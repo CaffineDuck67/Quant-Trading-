@@ -142,3 +142,241 @@ tab_market, tab_backtest, tab_ml, tab_explain = st.tabs([
 ])
 
 # TAB: Market Data
+with tab_market:
+    st.subheader("Market Data Explorer")
+    col1, col2 = st.columns([3, 1])
+    with col2:
+        st.metric("Rows", f"{len(df):,}")
+        st.metric("Columns", f"{len(df.columns)}")
+        if "Daily_Return" in df.columns:
+            st.metric("Mean Daily Return", f"{df['Daily_Return'].mean():.4f}")
+    with col1:
+        fig = go.Figure(go.Candlestick(
+            x=df.index, open=df["Open"], high=df["High"],
+            low=df["Low"], close=df["Close"],
+        ))
+        fig.update_layout(template="plotly_dark", height=500,
+                          xaxis_rangeslider_visible=False, title="Price History")
+        st.plotly_chart(fig, use_container_width=True)
+
+    st.subheader("Indicator Overlay")
+    indicator_cols = [c for c in df.columns if any(k in c for k in ["SMA", "EMA", "RSI", "MACD", "BB", "ATR"])]
+    selected_ind = st.multiselect("Select indicators", indicator_cols, default=indicator_cols[:4])
+    if selected_ind:
+        fig2 = go.Figure()
+        fig2.add_trace(go.Scatter(x=df.index, y=df["Close"], name="Close"))
+        for col in selected_ind:
+            fig2.add_trace(go.Scatter(x=df.index, y=df[col], name=col))
+        fig2.update_layout(template="plotly_dark", height=400, title="Selected Indicators")
+        st.plotly_chart(fig2, use_container_width=True)
+
+    with st.expander("View Raw Data"):
+        st.dataframe(df.head(100))
+
+# TAB: Backtester
+with tab_backtest:
+    st.subheader("Strategy Backtesting")
+
+    if run_backtest:
+        with st.spinner("Running backtest..."):
+            strat = get_strategy(strategy_name)
+            df_signals = strat.generate_signals(df)
+            bt = Backtester(strategy=strat, data=df_signals)
+            result = bt.run()
+
+        st.session_state["bt_result"] = result
+        st.session_state["bt_signals"] = df_signals
+
+    if "bt_result" in st.session_state:
+        result = st.session_state["bt_result"]
+        equity = result["equity_curve"]
+        trade_df = result["trade_log"]
+        signals_df = st.session_state["bt_signals"]
+
+        # Metrics
+        metrics = compute_all_metrics(equity, trade_df)
+        st.markdown("### Performance Metrics")
+        cols = st.columns(4)
+        metric_items = list(metrics.items())
+        for i, (k, v) in enumerate(metric_items):
+            with cols[i % 4]:
+                if "Return" in k or "Drawdown" in k or "Win" in k:
+                    st.metric(k, f"{v:.2%}")
+                elif "Ratio" in k or "Factor" in k:
+                    st.metric(k, f"{v:.3f}")
+                elif "Trades" in k:
+                    st.metric(k, f"{int(v)}")
+                else:
+                    st.metric(k, f"{v:,.2f}")
+
+        # Charts
+        st.plotly_chart(plot_candlestick(df, signals_df), use_container_width=True)
+        st.plotly_chart(plot_equity(equity, result["strategy_name"]), use_container_width=True)
+        st.plotly_chart(plot_drawdown(equity), use_container_width=True)
+
+        # Trade log
+        with st.expander("Trade Log"):
+            st.dataframe(trade_df)
+
+        # Multi-strategy comparison
+        st.markdown("### Multi-Strategy Comparison")
+        if st.button("Compare All Strategies"):
+            with st.spinner("Running all strategies..."):
+                all_strats = [get_strategy(n) for n in STRATEGY_REGISTRY]
+                multi = MultiBacktester(all_strats, df)
+                all_results = multi.run_all()
+
+            fig_eq = go.Figure()
+            comparison_rows = []
+            for name, res in all_results.items():
+                eq = res["equity_curve"]
+                fig_eq.add_trace(go.Scatter(x=eq.index, y=eq.values, name=name))
+                m = compute_all_metrics(eq, res["trade_log"])
+                m["Strategy"] = name
+                comparison_rows.append(m)
+
+            fig_eq.update_layout(template="plotly_dark", height=500,
+                                 title="Equity Curves - All Strategies")
+            st.plotly_chart(fig_eq, use_container_width=True)
+
+            comp_df = pd.DataFrame(comparison_rows).set_index("Strategy")
+            st.dataframe(comp_df)
+
+        # Download
+        csv_buf = io.StringIO()
+        equity.to_csv(csv_buf, header=True)
+        st.download_button(
+            "Download Equity Curve",
+            data=csv_buf.getvalue(),
+            file_name=f"{result['strategy_name']}_equity.csv",
+            mime="text/csv",
+        )
+    else:
+        st.info("Select a strategy in the sidebar and click **Run Backtest**.")
+
+# TAB: ML Models
+with tab_ml:
+    st.subheader("Machine Learning - Next-Day Direction Prediction")
+
+    if run_ml:
+        with st.spinner("Training models (this may take a minute)..."):
+            ml_df = df.dropna()
+            X, y, feature_names = select_features(ml_df)
+            results = train_models(X, y, save=True)
+
+        st.session_state["ml_results"] = results
+        st.session_state["ml_features"] = feature_names
+        st.session_state["ml_X"] = X
+
+    if "ml_results" in st.session_state:
+        results = st.session_state["ml_results"]
+
+        # Metrics comparison table
+        st.markdown("### Model Comparison")
+        rows = []
+        for name, res in results.items():
+            row = {"Model": name}
+            row.update(res["metrics"])
+            rows.append(row)
+        comp_df = pd.DataFrame(rows).set_index("Model")
+        st.dataframe(comp_df.style.format("{:.4f}"))
+
+        # ROC Curves
+        st.markdown("### ROC Curves")
+        fig_roc = go.Figure()
+        from sklearn.metrics import roc_curve, auc
+        for name, res in results.items():
+            if res["y_prob"] is not None:
+                fpr, tpr, _ = roc_curve(res["y_test"], res["y_prob"])
+                roc_auc = auc(fpr, tpr)
+                fig_roc.add_trace(go.Scatter(x=fpr, y=tpr, name=f"{name} (AUC={roc_auc:.3f})"))
+        fig_roc.add_trace(go.Scatter(x=[0, 1], y=[0, 1], mode="lines",
+                                     line=dict(dash="dash", color="gray"), name="Random"))
+        fig_roc.update_layout(template="plotly_dark", height=500,
+                              title="ROC Curves", xaxis_title="FPR", yaxis_title="TPR")
+        st.plotly_chart(fig_roc, use_container_width=True)
+
+        # Confusion Matrices
+        st.markdown("### Confusion Matrices")
+        cols = st.columns(min(len(results), 4))
+        for i, (name, res) in enumerate(results.items()):
+            from sklearn.metrics import confusion_matrix
+            cm = confusion_matrix(res["y_test"], res["y_pred"])
+            fig_cm = px.imshow(cm, text_auto=True, color_continuous_scale="Blues",
+                               labels=dict(x="Predicted", y="Actual"),
+                               title=f"{name}")
+            fig_cm.update_layout(template="plotly_dark", height=350)
+            cols[i % len(cols)].plotly_chart(fig_cm, use_container_width=True)
+
+        # Feature importance from best model
+        best_name = max(results, key=lambda n: results[n]["metrics"].get("ROC AUC", 0))
+        st.markdown(f"### Feature Importance - Best Model ({best_name})")
+        best_model = results[best_name]["model"]
+        if hasattr(best_model, "feature_importances_"):
+            imp = pd.DataFrame({
+                "Feature": st.session_state["ml_features"],
+                "Importance": best_model.feature_importances_,
+            }).sort_values("Importance", ascending=False).head(20)
+            fig_imp = px.bar(imp, x="Importance", y="Feature", orientation="h",
+                             title=f"Top 20 Feature Importances ({best_name})")
+            fig_imp.update_layout(template="plotly_dark", height=600, yaxis=dict(autorange="reversed"))
+            st.plotly_chart(fig_imp, use_container_width=True)
+
+    else:
+        st.info("Click **Train ML Models** in the sidebar.")
+
+# TAB: Explainability
+with tab_explain:
+    st.subheader("Explainable AI - SHAP Analysis")
+
+    if "ml_results" in st.session_state:
+        results = st.session_state["ml_results"]
+        feature_names = st.session_state["ml_features"]
+        X = st.session_state["ml_X"]
+
+        model_choice = st.selectbox("Select model for explanation", list(results.keys()))
+
+        if st.button("Generate SHAP Explanations"):
+            with st.spinner("Computing SHAP values..."):
+                explainer = ModelExplainer(
+                    model=results[model_choice]["model"],
+                    X=X.iloc[:200],
+                    feature_names=feature_names,
+                )
+                st.session_state["explainer"] = explainer
+
+        if "explainer" in st.session_state:
+            exp = st.session_state["explainer"]
+
+            # Summary plot
+            st.markdown("### SHAP Summary Plot")
+            fig_sum = exp.summary_plot(save=False)
+            st.pyplot(fig_sum)
+
+            # Feature importance
+            st.markdown("### Feature Importance (Mean |SHAP|)")
+            imp_df = exp.get_feature_importance(20)
+            fig_bar = px.bar(imp_df, x="Mean_ABS_SHAP", y="Feature", orientation="h",
+                             title="SHAP Feature Importance")
+            fig_bar.update_layout(template="plotly_dark", height=500,
+                                  yaxis=dict(autorange="reversed"))
+            st.plotly_chart(fig_bar, use_container_width=True)
+
+            # Waterfall
+            st.markdown("### Waterfall Plot (First Sample)")
+            fig_wf = exp.waterfall_plot(index=0, save=False)
+            st.pyplot(fig_wf)
+
+            # Dependence
+            st.markdown("### Dependence Plot")
+            dep_feature = st.selectbox("Select feature", feature_names[:30])
+            fig_dep = exp.dependence_plot(dep_feature, save=False)
+            st.pyplot(fig_dep)
+
+            # Interpretation report
+            st.markdown("### Interpretation Report")
+            report = exp.interpretation_report()
+            st.json(report)
+
+    else:
+        st.info("Train ML models first (ML Models tab), then generate explanations here.")
