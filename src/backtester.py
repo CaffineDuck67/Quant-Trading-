@@ -56,7 +56,12 @@ class Backtester:
         for i, (date, row) in enumerate(self.data.iterrows()):
             signal = row.get("signal", 0)
             price = row["Close"]
-            pos_size = row.get("position_size", self.portfolio.initial_capital)
+            # Fall back to the configured position-size fraction (NOT initial_capital,
+            # which Portfolio.buy() treats as a fraction of cash — using the raw
+            # capital figure here would try to deploy e.g. 100,000x cash).
+            pos_size = row.get("position_size", strategy_cfg.position_size_pct)
+            # Clamp defensively in case a custom strategy supplies a bad value.
+            pos_size = min(max(float(pos_size), 0.0), 1.0)
 
             if signal == 1:
                 self.portfolio.buy(price, date, position_size_pct=pos_size)
