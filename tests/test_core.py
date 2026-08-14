@@ -180,6 +180,21 @@ class TestBacktester:
         assert "trade_log" in result
         assert len(result["equity_curve"]) >= len(df_signals) - 1
 
+    def test_missing_position_size_does_not_overleverage(self, indicators_df):
+        """A strategy that forgets to set 'position_size' must not cause the
+        backtester to try to deploy more than 100% of cash (regression test
+        for the initial_capital-as-fraction fallback bug)."""
+        strat = get_strategy("MA Crossover")
+        df_signals = strat.generate_signals(indicators_df)
+        df_signals = df_signals.drop(columns=["position_size"])
+        bt = Backtester(strat, df_signals)
+        result = bt.run()
+
+        # Equity should never go negative — proof the fallback fraction was
+        # sane (<=1.0) rather than the raw initial_capital figure, which
+        # would have driven cash deeply negative on the first buy.
+        assert min(result["equity_curve"]) > -1e-6
+
 
 # ── Metrics Tests ────────────────────────────────────────────────────────────
 
